@@ -19,21 +19,16 @@ def test_offline_pipeline_end_to_end():
     profile = result["profile"]
     assert profile["companyName"] == "星衡智能"
     assert profile["lifeStage"] == "seed"
-    assert len(result["channels"]) == 10
-    assert len(result["findings"]) >= len(result["channels"])
-    for f in result["findings"]:
-        assert f["id"].startswith("F-") and f["severity"] in ("high", "medium", "low")
-        assert f["severity_reason"].startswith("SL-")
-        assert isinstance(f["evidence"], list)
+    assert len(result["coverage"]) == 10
+    assert {row["status"] for row in result["coverage"]} == {"not_checked"}
+    assert result["channels"] == result["findings"] == []
 
 
-def test_offline_compliance_suspect_findings():
+def test_offline_reports_that_no_assessment_ran():
     result = _run()
-    results = {r["id"]: r for r in result["compliance_results"]}
-    assert "OB-001" in results and "OB-011" in results
-    assert results["OB-001"]["verdict"] == "suspect"
-    assert not any(f.get("obligations") for f in result["findings"])
-    assert not any(f["severity_reason"].startswith("SL-1") for f in result["findings"])
+    assert result["llm_mode"] == "rule-fallback"
+    assert any("未开展风险域核查" in note for note in result["degradation"])
+    assert not result["followups"]
 
 
 def test_report_structure():
@@ -43,13 +38,8 @@ def test_report_structure():
     assert "## 附录 A：严重度规则表" in md
     assert "## 附录 B：风险域引用来源" in md
     assert "追问清单" in md
-    assert "同类案例对照" in md and "案例库暂无数据" in md
-
-
-def test_followups_present():
-    result = _run()
-    assert result["followups"]
-    assert all("question" in f and "importance" in f for f in result["followups"])
+    assert "同类案例对照" in md and "本次无相似案例对照" in md
+    assert "专项核查范围" in md and "未核查" in md
 
 
 def test_user_company_name_wins():

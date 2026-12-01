@@ -6,6 +6,11 @@ export interface Evidence {
   grade?: string;
   source?: string | null;
   article?: string | null;
+  kind?: "material" | "law";
+  locator?: string;
+  version?: string;
+  effective_date?: string;
+  official_url?: string;
   demoted_from?: string;
   gap_check?: boolean;
 }
@@ -37,6 +42,28 @@ export interface ObligationResult {
   evidence?: string;
 }
 
+export type CoverageStatus = "completed" | "needs_evidence" | "not_checked" | "failed";
+
+export interface Coverage {
+  domain: string;
+  status: CoverageStatus;
+  tasks?: { id: string; question: string; status: CoverageStatus; evidence?: Evidence[] }[];
+}
+
+interface ReportChange {
+  domain: string;
+  title: string;
+  severity: string;
+  evidence?: Evidence[];
+}
+
+export interface ReportDiff {
+  added?: ReportChange[];
+  changed?: ReportChange[];
+  resolved?: ReportChange[];
+  unreviewed?: ReportChange[];
+}
+
 export interface ReportSummary {
   report_id: string;
   companyName?: string;
@@ -44,25 +71,26 @@ export interface ReportSummary {
   lifeStage?: string;
   severityCounts?: Record<string, number>;
   obligationViolations?: number;
+  llmMode?: "llm" | "rule-fallback";
+  coverage?: Coverage[];
 }
 
 export interface ReportDetail extends ReportSummary {
   findings: Finding[];
   followups: { question: string; target?: string; importance?: number }[];
   obligationResults?: ObligationResult[];
-  obligationViolations?: number;
   channels?: string[];
+  degradation?: string[];
 }
 
 export interface Job {
   job_id: string;
   status: string;
-  /** 最近完成的管线节点（中文标签）；正在运行的展示阶段由 STAGE_RUNNING_GROUP 映射 */
   stage: string;
   progress: number;
   error?: string;
   report_id?: string;
-  /** 风险域 id → 实时状态（running/done + 证据数），仅评估进行中返回 */
+  /** 已分派的风险域与实时状态，未分派的风险域省略。 */
   channels?: Record<string, { status: string; evidence?: number }>;
 }
 
@@ -81,4 +109,7 @@ export interface KbSource {
   year?: string;
   outcome?: string;
   created_at?: string;
+  version?: string;
+  effective_date?: string;
+  official_url?: string;
 }

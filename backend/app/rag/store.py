@@ -47,3 +47,14 @@ def collection_count(coll_name: str = "regulations") -> int:
 
 def get_all(coll_name: str = "regulations", where: dict | None = None) -> dict:
     return collection(coll_name).get(where=where, include=["documents", "metadatas"])
+
+
+def source_metadata(coll_name: str, source_id: str) -> dict:
+    rows = collection(coll_name).get(where={"source_id": source_id}, limit=1, include=["metadatas"])
+    return (rows["metadatas"] or [{}])[0] or {}
+
+
+def embedding_dimensions(coll_name: str) -> int | None:
+    rows = collection(coll_name).get(limit=1, include=["embeddings"])
+    vectors = rows["embeddings"]
+    return len(vectors[0]) if vectors is not None and len(vectors) else None

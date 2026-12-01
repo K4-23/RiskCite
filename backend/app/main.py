@@ -13,6 +13,7 @@ from .store import reports as reportstore
 from .store.models import SessionLocal, SourceRow, JobRow, init_db
 from .pipeline.graph import run_pipeline
 from .rag import ingest
+from .rag.materials import MaterialIndex, extract_material
 
 
 def create_app() -> FastAPI:
@@ -34,8 +35,8 @@ def create_app() -> FastAPI:
             f.write(await file.read())
         return tmp
 
-    async def _analyze_and_save(company_name: str, material_text: str,
-                                job_id: str | None = None) -> dict:
+    async def _analyze_and_save(company_name: str, material_index: MaterialIndex,
+                                job_id: str | None = None) -> dict | None:
         def on_stage(stage: str, progress: int) -> None:
             if job_id:
                 jobstore.set_stage(job_id, stage, progress)
@@ -44,7 +45,8 @@ def create_app() -> FastAPI:
             if job_id:
                 jobstore.set_channel(job_id, channel_id, status, evidence)
         try:
-            result = await run_pipeline(company_name, material_text, on_stage, on_channel)
+            result = await run_pipeline(company_name, material_index.text, on_stage, on_channel,
+                                        material_index=material_index)
             saved = reportstore.save_report(result)
             if job_id:
                 jobstore.complete_job(job_id, saved["report_id"])
@@ -52,6 +54,7 @@ def create_app() -> FastAPI:
         except Exception as exc:  # noqa: BLE001 任务失败时需要记录状态
             if job_id:
                 jobstore.fail_job(job_id, str(exc))
+                return None
             raise
 
     @app.get("/api/health")
@@ -74,21 +77,22 @@ def create_app() -> FastAPI:
         sync: str = Form("0"),
     ):
         """上传企业材料发起评估。sync=1 同步等待结果；默认异步，返回 job_id 供轮询。"""
-        texts = []
+        chunks = []
         for file in files:
             tmp = await _save_upload(file)
             try:
-                texts.append(ingest.extract_text(tmp, settings.material_text_limit))
+                chunks.extend(await asyncio.to_thread(extract_material, tmp, file.filename or "企业材料",
+                                                      settings.material_text_limit))
             finally:
                 tmp.unlink(missing_ok=True)
-        material_text = "\n\n".join(t for t in texts if t.strip())
-        if not material_text.strip():
+        if not chunks:
             raise HTTPException(400, "未能从上传文件中提取出文本")
 
+        material_index = MaterialIndex(chunks)
         if sync == "1":
-            return await _analyze_and_save(company_name, material_text)
+            return await _analyze_and_save(company_name, material_index)
         job_id = jobstore.create_job()
-        asyncio.create_task(_analyze_and_save(company_name, material_text, job_id))
+        asyncio.create_task(_analyze_and_save(company_name, material_index, job_id))
         return {"job_id": job_id}
 
     @app.get("/api/jobs/{job_id}")
@@ -136,16 +140,20 @@ def create_app() -> FastAPI:
                 raise HTTPException(404, "对比报告不存在")
             from .store.reports import compute_diff
             return {"report_id": report_id, "base_report_id": against,
-                    "diff": compute_diff(detail["findings"], base["findings"])}
+                    "diff": compute_diff(detail["findings"], base["findings"] + base.get("unreviewedFindings", []),
+                                         detail.get("resolvedFindings") if "coverage" in detail else None)}
         return {"report_id": report_id, "diff": detail.get("diff")}
 
     @app.post("/api/kb/upload")
     async def kb_upload(file: UploadFile = File(...), domain: str = Form(""),
-                        doc_type: str = Form("law")):
+                        doc_type: str = Form("law"), version: str = Form(""),
+                        effective_date: str = Form(""), official_url: str = Form("")):
         """上传法规文档入库：解析 → 条文级切块 → 向量化 → 来源登记。"""
         tmp = await _save_upload(file)
         try:
-            result = await ingest.ingest_source("regulations", file.filename or "document", tmp, domain, doc_type)
+            result = await ingest.ingest_source("regulations", file.filename or "document", tmp, domain, doc_type,
+                                                version=version, effective_date=effective_date,
+                                                official_url=official_url)
             return result
         except ValueError as exc:
             raise HTTPException(400, str(exc))
@@ -162,7 +170,8 @@ def create_app() -> FastAPI:
             ).scalars().all()
             return [{"source_id": r.source_id, "kb": r.kb, "domain": r.domain, "doc_type": r.doc_type,
                      "original_name": r.original_name, "chunk_count": r.chunk_count,
-                     "created_at": r.created_at.isoformat()} for r in rows]
+                     "created_at": r.created_at.isoformat(),
+                     **ingest.law_source_metadata(r.source_id)} for r in rows]
 
     @app.delete("/api/kb/sources/{source_id}")
     async def kb_delete(source_id: str):

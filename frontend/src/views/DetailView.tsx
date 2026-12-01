@@ -1,7 +1,7 @@
 // 评估详情：四个 Tab
 import { useState } from "react";
 import { SEVERITY_TEXT } from "../lib/constants";
-import { severityColor, topFinding } from "../lib/model";
+import { emptyFindingLabel, severityColor, topFinding } from "../lib/model";
 import type { ReportDetail, ReportSummary } from "../lib/types";
 import Overview from "./detail/Overview";
 import Findings from "./detail/Findings";
@@ -57,8 +57,8 @@ export default function DetailView({
           </div>
           <div className="detail-top">
             <div className="detail-top-label">最高风险</div>
-            <span className={"detail-top-badge " + (top ? severityColor(top.severity) : "green")}>
-              {top ? SEVERITY_TEXT[top.severity] : "无发现"}
+            <span className={"detail-top-badge " + (top ? severityColor(top.severity) : "")}>
+              {top ? SEVERITY_TEXT[top.severity] : emptyFindingLabel(report)}
             </span>
           </div>
         </div>

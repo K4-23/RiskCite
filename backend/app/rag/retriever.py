@@ -1,4 +1,6 @@
 # 混合检索：向量加 BM25，融合后重排
+import logging
+
 import jieba
 from rank_bm25 import BM25Okapi
 
@@ -8,6 +10,7 @@ from . import store
 
 _bm25_cache: dict[str, tuple[int, BM25Okapi, list[str], list[str], list[dict]]] = {}
 _pool_cache: dict[tuple, dict] = {}
+_logger = logging.getLogger(__name__)
 
 
 def _tokenize(text: str) -> list[str]:
@@ -55,19 +58,25 @@ async def hybrid_ranked_lists(coll_name: str, query: str, pool: set[str],
     ranked_lists: list[list[str]] = []
 
     # BM25 词法检索路
-    _, bm25, ids, _, _ = _bm25_for(coll_name)
+    _, bm25, ids, _, metadatas = _bm25_for(coll_name)
     if bm25 and query:
         scores = bm25.get_scores(_tokenize(query))
         ranked = [i for _, i in sorted(zip(scores, ids), key=lambda p: p[0], reverse=True)]
         ranked_lists.append([i for i in ranked if i in pool][:20])
 
     # 向量语义路
-    if embedding_available() and query:
-        embedding = await get_embeddings().aembed_query(query)
-        res = store.collection(coll_name).query(
-            query_embeddings=[embedding], where=vector_where, n_results=min(20, len(pool)))
-        for hit_ids in res["ids"]:
-            ranked_lists.append([i for i in hit_ids if i in pool])
+    if embedding_available() and query and pool:
+        # 历史向量缺少类型标记，新上传的哈希向量只参与词法检索。
+        vector_pool = pool - {cid for cid, meta in zip(ids, metadatas) if (meta or {}).get("embedded_by") == "hash"}
+        if vector_pool:
+            try:
+                embedding = await get_embeddings().aembed_query(query)
+                res = store.collection(coll_name).query(
+                    query_embeddings=[embedding], where=vector_where, n_results=min(20, len(pool)))
+                for hit_ids in res["ids"]:
+                    ranked_lists.append([i for i in hit_ids if i in vector_pool])
+            except Exception as exc:
+                _logger.warning("Vector retrieval unavailable for %s (%s); using BM25", coll_name, type(exc).__name__)
     return ranked_lists
 
 
@@ -97,7 +106,7 @@ async def retrieve(domain: str, query: str, top_n: int | None = None) -> list[di
 
     candidates: dict[str, dict] = {
         cid: {"id": cid, "content": doc or "", "source_name": (meta or {}).get("source_name", "unknown"),
-              "domain": (meta or {}).get("domain", ""), "article": (meta or {}).get("article")}
+              **{field: (meta or {}).get(field) for field in ("domain", "article", "section", "version", "effective_date", "official_url")}}
         for cid, doc, meta in zip(data["ids"], data["documents"] or [], data["metadatas"] or [])
     }
 

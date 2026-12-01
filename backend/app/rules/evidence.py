@@ -17,7 +17,13 @@ def is_negative_evidence(text: str) -> bool:
     t = text or ""
     return any(h in t for h in NEGATIVE_HINTS)
 
-ARTICLE_RE = re.compile(r"第[0-9零一二三四五六七八九十百千]+条")
+_ARTICLE_NUMBER = r"[0-9０-９〇零一二三四五六七八九十百千万]+"
+ARTICLE_RE = re.compile(rf"第{_ARTICLE_NUMBER}条(?:之{_ARTICLE_NUMBER})?")
+ARTICLE_HEADING_RE = re.compile(
+    rf"^[^\S\r\n]*(?:#{{1,6}}[^\S\r\n]+)?(?:\*\*|__)?(?P<label>{ARTICLE_RE.pattern})"
+    r"(?:\*\*|__)?(?=[^\S\r\n]|[：:、]|$)",
+    re.MULTILINE,
+)
 
 
 def longest_common_substring(a: str, b: str) -> int:
@@ -53,8 +59,8 @@ def weighted_overlap(a: str, b: str) -> int:
 
 def split_law_chunks(text: str, max_len: int = 1200) -> list[tuple[str, str]] | None:
     text = text or ""
-    matches = list(ARTICLE_RE.finditer(text))
-    if len(matches) < 5:
+    matches = list(ARTICLE_HEADING_RE.finditer(text))
+    if not matches:
         return None
     out: list[tuple[str, str]] = []
     if matches[0].start() > 0:
@@ -63,7 +69,7 @@ def split_law_chunks(text: str, max_len: int = 1200) -> list[tuple[str, str]] | 
             out.append(("文件头", head))
     for i, m in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        label, seg = m.group(), text[m.start():end].strip()
+        label, seg = m.group("label"), text[m.start():end].strip()
         if not seg:
             continue
         if len(seg) <= max_len:
@@ -78,7 +84,8 @@ def split_law_chunks(text: str, max_len: int = 1200) -> list[tuple[str, str]] | 
 
 def locate_article(chunk_text: str, evidence_text: str) -> str | None:
     text = chunk_text or ""
-    matches = list(ARTICLE_RE.finditer(text))
+    headings = list(ARTICLE_HEADING_RE.finditer(text))
+    matches = headings or list(ARTICLE_RE.finditer(text))
     if not matches:
         return None
     best_label, best = None, MIN_OVERLAP
@@ -86,7 +93,7 @@ def locate_article(chunk_text: str, evidence_text: str) -> str | None:
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         ov = longest_common_substring(evidence_text, text[m.start():end])
         if ov > best:
-            best, best_label = ov, m.group()
+            best, best_label = ov, m.group("label") if headings else m.group()
     return best_label
 
 

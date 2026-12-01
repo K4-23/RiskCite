@@ -20,3 +20,12 @@ def test_changed_severity():
 def test_no_change():
     diff = compute_diff([_f("tech", "A", "low")], [_f("tech", "A", "low")])
     assert not (diff["added"] or diff["resolved"] or diff["changed"])
+
+
+def test_new_ledger_only_resolves_items_with_matching_verified_evidence():
+    unreviewed = {**_f("tech", "甲", "medium"), "id": "F-A"}
+    remediated = {**_f("tech", "乙", "medium"), "id": "F-B"}
+    proof = [{"id": "evidence-1", "text": "完成独立验收", "source": "验收报告", "locator": "第 1 页"}]
+    diff = compute_diff([], [unreviewed, remediated], [{"finding_id": "F-B", "evidence": proof}])
+    assert diff["unreviewed"] == [{"domain": "tech", "title": "甲", "severity": "medium"}]
+    assert diff["resolved"] == [{"domain": "tech", "title": "乙", "severity": "medium", "evidence": proof}]

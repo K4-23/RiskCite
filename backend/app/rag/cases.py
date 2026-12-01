@@ -49,6 +49,6 @@ async def search_cases(domain: str = "", industry: str = "", stage: str = "",
     }
 
     ranked_lists = await hybrid_ranked_lists(
-        coll_name, query, set(candidates.keys()), vector_where=conditions[0])
+        coll_name, query, set(candidates.keys()), vector_where=where)
     fused = rrf_fuse(ranked_lists)[:top_n] if ranked_lists else list(candidates.keys())[:top_n]
     return [candidates[i] for i in fused]

@@ -2,6 +2,7 @@ from datetime import datetime
 
 from ..rules.severity import SURVIVAL_KEYWORDS
 from .channels import CHANNELS
+from .nodes.finalize import COVERAGE_LABELS
 
 DOMAIN_SOURCES = [
     ("技术与研发", "Tyebjee & Bruno (1984)；科技保险研发类险种；贝恩尽调支柱"),
@@ -16,17 +17,23 @@ DOMAIN_SOURCES = [
     ("组织与人才", "MacMillan et al. (1985)；CB Insights；人才创业保险"),
 ]
 
-OBLIGATION_VERDICT_TEXT = {"violation": "违规", "suspect": "疑似", "not_found": "未发现"}
-
 # 附录严重度规则表，关键词取自 severity
 SEVERITY_RULES_MD = f"""| 档 | 编号 | 判定条件 |
 |---|---|---|
-| 高 | SL-1 | 命中违法情形（合规核查判定） |
 | 高 | SL-2 | 存在 L1 证据且触及存续类风险 |
 | 中 | SL-3 | 存在 L1 或 L2 证据 |
 | 低 | SL-4 | 仅 L3（证据不足），标"待核查" |
 
 存续类关键词：{"、".join(SURVIVAL_KEYWORDS)}。"""
+
+
+def _render_evidence(e: dict) -> str:
+    details = dict.fromkeys(e.get(key) for key in ("source", "locator", "article", "version", "effective_date")
+                            if e.get(key))
+    location = " · ".join(details)
+    official_url = e.get("official_url", "")
+    link = f" [官方来源](<{official_url}>)" if official_url.startswith(("https://", "http://")) else ""
+    return f"[{e['id']}] {e['text']}（{location}）{link}"
 
 
 def _render_finding(f: dict) -> str:
@@ -38,13 +45,9 @@ def _render_finding(f: dict) -> str:
     lines.append("**证据**：")
     if f["evidence"]:
         for e in f["evidence"]:
-            src, art = e.get("source") or "", e.get("article") or ""
-            loc = "（" + " · ".join(p for p in (src, art) if p) + "）" if (src or art) else ""
-            lines.append(f"- [{e['id']}] {e['text'][:160]}{loc} —— {e['grade']}")
+            lines.append(f"- {_render_evidence(e)} —— {e['grade']}")
     else:
         lines.append("- （无证据引用）")
-    if f.get("obligations"):
-        lines.append(f"**违法情形**：{', '.join(f['obligations'])}（合规核查判定）")
     lines.append(f"**严重度依据**：{f['severity_reason']}")
     if f.get("recommendation"):
         lines.append(f"**建议**：{f['recommendation']}")
@@ -79,23 +82,21 @@ def compose_report(state: dict) -> str:
         f"- 判定依据：{profile.get('stageReason', '')}",
         f"- 本次启用风险域：{'、'.join(enabled_names) or '无'}",
         "",
-        "## 二、违法情形核查（对照违法情形清单逐条核对）",
+        "## 二、专项核查范围",
         "",
     ]
-    compliance_results = state.get("compliance_results", [])
-    if compliance_results:
-        for res in compliance_results:
-            verdict = OBLIGATION_VERDICT_TEXT.get(res["verdict"], res["verdict"])
-            law = f"{res.get('document', '')}{res.get('article', '')}"
-            md.append(f"- **{res['obligation']}**（{res['id']}｜{verdict}）—— 依据：{law}｜材料原句：{res.get('evidence', '')[:80]}")
-    else:
-        md.append("- 未发现相关违法情形")
+    for entry in state.get("coverage", []):
+        md.append(f"- **{CHANNELS[entry['domain']]['name']}** · {COVERAGE_LABELS[entry['status']]}")
+        for task in entry["tasks"]:
+            md.append(f"  - {task['question']}（{COVERAGE_LABELS[task['status']]}）")
+            for evidence in task.get("evidence", []):
+                md.append(f"    - {_render_evidence(evidence)}")
     md += ["", f"## 三、风险发现（高 {counts['high']} / 中 {counts['medium']} / 低 {counts['low']}）", ""]
     if findings_sorted:
         for f in findings_sorted:
             md.append(_render_finding(f))
     else:
-        md.append("（本次无风险发现）")
+        md.append("（本次无通过引文校验的发现，已执行的核查见专项核查范围。）")
         md.append("")
     md += ["## 四、同类案例对照", ""]
     cases = state.get("cases", [])
@@ -104,17 +105,15 @@ def compose_report(state: dict) -> str:
             meta = "/".join(x for x in (c.get("domain", ""), c.get("stage", ""), c.get("outcome", "")) if x)
             md.append(f"- **{c['source_name']}**（{meta}）—— {c['content'][:120]}…")
     else:
-        md.append("- 案例库暂无数据")
+        md.append("- 本次无相似案例对照")
     md += ["## 五、追问清单", ""]
     if state.get("followups"):
         for i, item in enumerate(state["followups"], 1):
             md.append(f"{i}. {item['question']}")
     else:
         md.append("（无）")
-    md += ["", "## 六、覆盖范围", ""]
-    md.append(f"- 本次覆盖：{'、'.join(enabled_names) or '无'}")
     if state.get("degradation"):
-        md += ["", "## 七、降级说明", ""]
+        md += ["", "## 六、运行说明", ""]
         for note in dict.fromkeys(state["degradation"]):
             md.append(f"- {note}")
     md += [

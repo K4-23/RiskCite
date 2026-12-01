@@ -15,3 +15,14 @@ export function formatDate(value: string | undefined): string {
     second: "2-digit",
   }).format(new Date(raw));
 }
+
+/** 只将完整的 HTTP(S) 出处呈现为可点击链接。 */
+export function sourceUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" || url.protocol === "http:") return url.href;
+  } catch {
+    return undefined;
+  }
+}

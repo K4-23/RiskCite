@@ -34,12 +34,13 @@ async def entry_analysis(state: PipelineState, ctx: "PipelineContext") -> dict:
             "entry_analysis", ctx.tracer)
         if isinstance(parsed, dict):
             extracted = str(parsed.get("companyName") or "").strip()
+            agenda = parsed.get("agenda")
             profile = {
                 "companyName": user_name or extracted or profile["companyName"],
                 "industry": parsed.get("industry") or profile["industry"],
                 "lifeStage": parsed["lifeStage"] if parsed.get("lifeStage") in ("seed", "growth", "mature") else profile["lifeStage"],
                 "stageReason": parsed.get("stageReason") or profile["stageReason"],
-                "agenda": {cid: (parsed.get("agenda") or {}).get(cid) or profile["agenda"].get(cid, [])
+                "agenda": {cid: (agenda.get(cid) if isinstance(agenda, dict) else None) or profile["agenda"][cid]
                            for cid in channels},
             }
         else:
@@ -48,4 +49,4 @@ async def entry_analysis(state: PipelineState, ctx: "PipelineContext") -> dict:
         degradation.append("LLM 未启用，入口分析使用规则兜底")
 
     ctx.tracer.node_end("entry_analysis", t, {"stage": profile["lifeStage"], "channels": channels})
-    return {"profile": profile, "channels": channels, "degradation": degradation}
+    return {"profile": profile, "degradation": degradation}

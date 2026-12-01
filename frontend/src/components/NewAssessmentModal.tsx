@@ -1,10 +1,18 @@
 // 新建评估弹窗：表单、管线进度、完成面板
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { Job } from "../lib/types";
-import { CHANNELS, PIPELINE_STAGES, runningGroupOf } from "../lib/constants";
+import { CHANNELS } from "../lib/constants";
 
 type Stage = "form" | "running" | "done";
+
+const ROLE_STATUS: Record<string, string> = {
+  pending: "已分派",
+  running: "核查中",
+  done: "已核查",
+  needs_evidence: "待补材料",
+  failed: "核查失败",
+};
 
 export default function NewAssessmentModal({
   onClose,
@@ -18,57 +26,48 @@ export default function NewAssessmentModal({
   const [stage, setStage] = useState<Stage>("form");
   const [file, setFile] = useState<File | null>(null);
   const [companyName, setCompanyName] = useState("");
+  const [jobId, setJobId] = useState<string | null>(null);
   const [job, setJob] = useState<Job | null>(null);
-  const [displayCursor, setDisplayCursor] = useState(0);
-  const [pendingReportId, setPendingReportId] = useState<string | null>(null);
+  const [progressError, setProgressError] = useState("");
 
-  const jobRef = useRef<Job | null>(null);
-  const pollRef = useRef<number | null>(null);
-  const walkRef = useRef<number | null>(null);
-
-  const stopTimers = () => {
-    if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; }
-    if (walkRef.current) { window.clearInterval(walkRef.current); walkRef.current = null; }
-  };
-
-  useEffect(() => () => stopTimers(), []);
-
-  const startPolling = (jobId: string) => {
-    pollRef.current = window.setInterval(async () => {
+  useEffect(() => {
+    if (!jobId) return;
+    const request = new AbortController();
+    let timer: number | undefined;
+    const poll = async () => {
       try {
-        const payload: Job = await api(`/api/jobs/${jobId}`);
-        jobRef.current = payload;
+        const payload: Job = await api(`/api/jobs/${jobId}`, { signal: request.signal });
+        if (request.signal.aborted) return;
         setJob(payload);
-        if (payload.status === "failed") {
-          stopTimers();
+        setProgressError("");
+        if (payload.status === "done") {
+          setStage("done");
+          return;
+        }
+        if (payload.status === "failed" || payload.status === "interrupted") {
+          setJobId(null);
           setStage("form");
           toast(payload.error || "评估失败，请重试");
+          return;
         }
-      } catch {
-        // 轮询容错
+      } catch (error: unknown) {
+        if (request.signal.aborted) return;
+        if (error instanceof Error && "status" in error && error.status === 404) {
+          setJobId(null);
+          setStage("form");
+          toast(error.message);
+          return;
+        }
+        setProgressError("暂时无法获取进度，正在重试");
       }
-    }, 700);
-
-    // 展示游标每 1.5 秒前进一步
-    walkRef.current = window.setInterval(() => {
-      const current = jobRef.current;
-      if (!current) return;
-      const backendDone = current.status === "done";
-      const floor = backendDone
-        ? PIPELINE_STAGES.length
-        : Math.min(PIPELINE_STAGES.length, runningGroupOf(current.stage || ""));
-      setDisplayCursor((cursor) => (cursor < floor ? cursor + 1 : cursor));
-    }, 1500);
-  };
-
-  // 游标走满后显示完成面板
-  useEffect(() => {
-    if (job && job.status === "done" && displayCursor >= PIPELINE_STAGES.length) {
-      stopTimers();
-      setPendingReportId(job.report_id || null);
-      setStage("done");
-    }
-  }, [job, displayCursor]);
+      timer = window.setTimeout(poll, 700);
+    };
+    void poll();
+    return () => {
+      request.abort();
+      window.clearTimeout(timer);
+    };
+  }, [jobId, toast]);
 
   const startAnalysis = async () => {
     if (!file) {
@@ -81,30 +80,15 @@ export default function NewAssessmentModal({
     form.append("files", file);
     setStage("running");
     setJob(null);
-    setDisplayCursor(0);
+    setProgressError("");
     try {
       const payload = await api("/api/analyze", { method: "POST", body: form });
-      startPolling(payload.job_id);
+      setJobId(payload.job_id);
     } catch (error: any) {
       setStage("form");
       toast(error.message);
     }
   };
-
-  const backendDone = job?.status === "done";
-  const cursor = displayCursor;
-
-  let stateText = "准备中";
-  let stateSub = "正在读取材料";
-  if (cursor >= PIPELINE_STAGES.length) {
-    stateText = "评估完成";
-    stateSub = "报告已生成，正在打开";
-  } else if (cursor > 0) {
-    stateText = PIPELINE_STAGES[cursor - 1].label;
-    stateSub = "分析进行中";
-  }
-
-  const realChannels = job?.channels || null;
 
   return (
     <div className="modal-backdrop">
@@ -144,49 +128,26 @@ export default function NewAssessmentModal({
 
         {stage === "running" && (
           <div id="analysisStageRunning">
-            <div className="analysis-progress-head">
-              <div className="analysis-progress-state">{stateText}</div>
-              <div className="analysis-progress-sub">{stateSub}</div>
+            <div className="analysis-progress-head" aria-live="polite">
+              <div className="analysis-progress-state">{job?.stage || "正在提交企业材料"}</div>
+              {job ? <span className="analysis-progress-sub">{job.progress}%</span> : null}
             </div>
-            <div className="pipeline">
-              {PIPELINE_STAGES.map((stageItem, index) => {
-                let status = "pending";
-                if (index < cursor) status = "done";
-                if (index === cursor && !backendDone) status = "running";
-                const marker = status === "done" ? "✓" : String(index + 1).padStart(2, "0");
-                return (
-                  <div className={"stage " + status} key={stageItem.label}>
-                    <div className="stage-marker">{marker}</div>
-                    <div className="stage-label">{stageItem.label}</div>
-                  </div>
-                );
-              })}
-            </div>
+            <progress className="analysis-progress-track" max={100} value={job?.progress} aria-label="评估进度" />
+            {progressError ? <p className="analysis-progress-sub" role="status">{progressError}</p> : null}
             <div className="role-grid">
               {CHANNELS.map((channel) => {
-                const cs = realChannels && realChannels[channel.id];
-                let status: string;
-                if (cs) {
-                  status = cs.status === "done" ? "done" : cs.status === "running" ? "running" : "waiting";
-                } else if (backendDone || cursor > 2) {
-                  status = "done";
-                } else if (cursor === 2 && !backendDone) {
-                  status = "running";
-                } else {
-                  status = "waiting";
-                }
-                const text = status === "done" ? "已完成" : status === "running" ? "执行中" : "待命";
+                const status = job?.channels?.[channel.id]?.status;
+                const label = status ? ROLE_STATUS[status] || "已分派" : "未选中";
                 return (
-                  <div className={"role-row " + status} key={channel.id}>
-                    <div className="role-icon">{channel.code}</div>
-                    <div className="role-main"><div className="role-name">{channel.name}</div></div>
-                    <div className="role-state"><span className="state-dot"></span>{text}</div>
+                  <div className={"role-row " + (status || "")} key={channel.id}>
+                    <div className="role-name">{channel.name}</div>
+                    <div className="role-state"><span className="state-dot" aria-hidden="true"></span>{label}</div>
                   </div>
                 );
               })}
             </div>
             <div className="modal-actions">
-              <button className="btn" onClick={() => { stopTimers(); setStage("form"); }}>取消并返回</button>
+              <button className="btn" onClick={onClose}>返回工作台</button>
             </div>
           </div>
         )}
@@ -200,8 +161,8 @@ export default function NewAssessmentModal({
               <div className="done-actions">
                 <button className="btn" onClick={onClose}>稍后查看</button>
                 <button className="btn btn-primary" onClick={() => {
-                  if (!pendingReportId) { onClose(); return; }
-                  onFinished(pendingReportId);
+                  if (job?.report_id) onFinished(job.report_id);
+                  else onClose();
                 }}>查看报告</button>
               </div>
             </div>

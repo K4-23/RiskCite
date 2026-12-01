@@ -7,22 +7,6 @@ export function severityColor(severity: string): string {
   return SEVERITY_COLOR[severity] || "green";
 }
 
-/**
- * 发现单证据 → 展示视图：补默认等级；gap_check（否定式陈述）与 article（法条定位）
- * 透传给徽标与来源行，demoted_from 折算为 demoted 布尔（自报 L1 被核验降级）。
- */
-export function findingEvidence(finding: Finding | null) {
-  return (finding?.evidence || []).map((entry) => ({
-    id: entry.id || "",
-    text: entry.text || "",
-    grade: entry.grade || "L3",
-    source: entry.source || null,
-    article: entry.article || null,
-    gap_check: Boolean(entry.gap_check),
-    demoted: Boolean(entry.demoted_from),
-  }));
-}
-
 /** 各严重度发现条数统计（只认 high/medium/low）。 */
 export function findingCounts(findings: Finding[]) {
   const counts = { high: 0, medium: 0, low: 0 };
@@ -32,12 +16,20 @@ export function findingCounts(findings: Finding[]) {
   return counts;
 }
 
-/** 记录的整体严重度：有高取高，其次中，再次低。 */
-export function topSeverity(summary: ReportSummary): string {
+/** 记录的最高严重度。没有发现的报告不显示风险等级。 */
+export function topSeverity(summary: ReportSummary): string | null {
   const counts = summary.severityCounts || {};
   if ((counts.high || 0) > 0) return "high";
   if ((counts.medium || 0) > 0) return "medium";
-  return "low";
+  return (counts.low || 0) > 0 ? "low" : null;
+}
+
+export function emptyFindingLabel(report: ReportSummary): string {
+  if (!report.coverage) return "无发现";
+  if (report.coverage.some((item) => item.status === "needs_evidence")) return "待补材料";
+  if (report.coverage.some((item) => item.status === "failed")) return "核查未完成";
+  if (report.coverage.some((item) => item.status === "completed")) return "已核查范围无发现";
+  return "未核查";
 }
 
 /** 发现按严重度降序排序（高→中→低），返回新数组不改动原列表。 */

@@ -2,14 +2,22 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { formatDate } from "../../lib/format";
-import { SEVERITY_TEXT } from "../../lib/constants";
-import { severityColor, topSeverity } from "../../lib/model";
-import type { ReportDetail, ReportSummary } from "../../lib/types";
+import { riskDomainName, SEVERITY_TEXT } from "../../lib/constants";
+import { emptyFindingLabel, severityColor, topSeverity } from "../../lib/model";
+import type { ReportDetail, ReportDiff, ReportSummary } from "../../lib/types";
+import EvidenceRow from "./EvidenceRow";
+
+const DIFF_KIND = {
+  added: { label: "新增", color: "red" },
+  changed: { label: "变化", color: "yellow" },
+  resolved: { label: "解除", color: "green" },
+  unreviewed: { label: "未复查", color: "" },
+};
 
 export default function Ledger({ report, reports }: { report: ReportDetail; reports: ReportSummary[] }) {
   const [historyLimit, setHistoryLimit] = useState(10);
   const [compareReportId, setCompareReportId] = useState<string | null>(null);
-  const [diff, setDiff] = useState<any>(null);
+  const [diff, setDiff] = useState<ReportDiff | null>(null);
   const [diffHint, setDiffHint] = useState("");
   const [diffError, setDiffError] = useState("");
 
@@ -35,6 +43,7 @@ export default function Ledger({ report, reports }: { report: ReportDetail; repo
     }
     let cancelled = false;
     setDiffHint("对比中…");
+    setDiff(null);
     setDiffError("");
     api(`/api/reports/${report.report_id}/diff?against=${encodeURIComponent(compareReportId)}`)
       .then((payload) => {
@@ -52,37 +61,30 @@ export default function Ledger({ report, reports }: { report: ReportDetail; repo
 
   const visibleReports = companyReports.slice(0, historyLimit);
 
-  const rows = diff
-    ? [
-        ...(diff.added || []).map((item: any) => ({ ...item, kind: "added" })),
-        ...(diff.changed || []).map((item: any) => ({ ...item, kind: "changed" })),
-        ...(diff.resolved || []).map((item: any) => ({ ...item, kind: "resolved" })),
-      ]
-    : [];
-  const KIND: Record<string, JSX.Element> = {
-    added: <span className="badge red">新增</span>,
-    changed: <span className="badge yellow">变化</span>,
-    resolved: <span className="badge green">解除</span>,
-  };
+  const kinds = Object.keys(DIFF_KIND) as (keyof ReportDiff)[];
+  const rows = kinds.flatMap((kind) => (diff?.[kind] || []).map((item) => ({ ...item, kind })));
 
   return (
     <div className="ledger-layout">
       <div className="card ledger-companies">
         <div className="card-title-row"><h3>评估历史</h3><span className="card-hint">{companyReports.length} 次记录</span></div>
         <div className="report-list">
-          {visibleReports.map((item) => (
-            <button key={item.report_id}
-              className={"report-item" + (item.report_id === report.report_id ? " current" : "") + (item.report_id === compareReportId ? " active" : "")}
-              onClick={() => setCompareReportId(item.report_id)}>
-              <div className="report-item-title">
-                <span>{formatDate(item.created_at)}</span>
-                {item.report_id === report.report_id ? <span className="badge">当前</span> : null}
-              </div>
-              <div className="report-item-meta">
-                <span className={"record-light light-" + severityColor(topSeverity(item))}>{SEVERITY_TEXT[topSeverity(item)]}</span>
-              </div>
-            </button>
-          ))}
+          {visibleReports.map((item) => {
+            const severity = topSeverity(item);
+            return (
+              <button key={item.report_id}
+                className={"report-item" + (item.report_id === report.report_id ? " current" : "") + (item.report_id === compareReportId ? " active" : "")}
+                onClick={() => setCompareReportId(item.report_id)}>
+                <div className="report-item-title">
+                  <span>{formatDate(item.created_at)}</span>
+                  {item.report_id === report.report_id ? <span className="badge">当前</span> : null}
+                </div>
+                <div className="report-item-meta">
+                  <span className={"record-light" + (severity ? " light-" + severityColor(severity) : "")}>{severity ? SEVERITY_TEXT[severity] : emptyFindingLabel(item)}</span>
+                </div>
+              </button>
+            );
+          })}
           {companyReports.length > visibleReports.length ? (
             <button className="btn ledger-more" onClick={() => setHistoryLimit((n) => n + 10)}>加载更多历史</button>
           ) : null}
@@ -98,18 +100,26 @@ export default function Ledger({ report, reports }: { report: ReportDetail; repo
           ) : !diff ? (
             <p className="empty-sub">加载中…</p>
           ) : rows.length === 0 ? (
-            <div className="empty-row">两次评估的发现一致，无差异。</div>
+            <div className="empty-row">两次评估没有台账差异。</div>
           ) : (
             <div className="table-wrap">
               <table className="ledger-table">
                 <thead><tr><th>类型</th><th>领域</th><th>发现</th><th>严重度</th></tr></thead>
                 <tbody>
-                  {rows.map((row: any, idx: number) => (
+                  {rows.map((row, idx) => (
                     <tr key={idx}>
-                      <td>{KIND[row.kind]}</td>
-                      <td>{row.domain || ""}</td>
-                      <td className="wrap">{row.title || ""}</td>
-                      <td>{row.severity || ""}</td>
+                      <td><span className={"badge " + DIFF_KIND[row.kind].color}>{DIFF_KIND[row.kind].label}</span></td>
+                      <td>{riskDomainName(row.domain || "")}</td>
+                      <td className="wrap">
+                        {row.title || ""}
+                        {row.evidence?.length ? (
+                          <details className="ledger-evidence">
+                            <summary>查看整改证据</summary>
+                            {row.evidence.map((item, index) => <EvidenceRow key={item.id || index} evidence={item} />)}
+                          </details>
+                        ) : null}
+                      </td>
+                      <td>{SEVERITY_TEXT[row.severity] || row.severity || ""}</td>
                     </tr>
                   ))}
                 </tbody>

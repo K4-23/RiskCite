@@ -12,11 +12,13 @@ def _finding_key(f: dict) -> tuple[str, str]:
     return (f.get("domain", ""), (f.get("title") or "").strip())
 
 
-def compute_diff(new_findings: list[dict], old_findings: list[dict]) -> dict:
-    """台账差异：按 (领域, 标题) 对齐两次评估的发现，返回 {added, changed, resolved}。"""
+def compute_diff(new_findings: list[dict], old_findings: list[dict],
+                 resolved_findings: list[dict] | None = None) -> dict:
+    """新报告以可定位的整改证据确认解除；旧报告保留原有台账口径。"""
     new_map = {_finding_key(f): f for f in new_findings}
     old_map = {_finding_key(f): f for f in old_findings}
-    added, resolved, changed = [], [], []
+    added, resolved, changed, unreviewed = [], [], [], []
+    resolutions = {item["finding_id"]: item["evidence"] for item in (resolved_findings or [])}
     for key, f in new_map.items():
         if key not in old_map:
             added.append({"domain": key[0], "title": key[1], "severity": f["severity"]})
@@ -28,13 +30,23 @@ def compute_diff(new_findings: list[dict], old_findings: list[dict]) -> dict:
                                 "obligations": f"{old.get('obligations', [])} → {f.get('obligations', [])}"})
     for key, f in old_map.items():
         if key not in new_map:
-            resolved.append({"domain": key[0], "title": key[1], "severity": f["severity"]})
-    return {"added": added, "resolved": resolved, "changed": changed}
+            entry = {"domain": key[0], "title": key[1], "severity": f["severity"]}
+            evidence = resolutions.get(f.get("id"))
+            if resolved_findings is None:
+                resolved.append(entry)
+            elif evidence:
+                resolved.append({**entry, "evidence": evidence})
+            else:
+                unreviewed.append(entry)
+    diff = {"added": added, "resolved": resolved, "changed": changed}
+    if resolved_findings is not None:
+        diff["unreviewed"] = unreviewed
+    return diff
 
 
 def _diff_section(diff: dict) -> str:
     lines = ["", "## 附录 C：与上次评估对比（台账）", ""]
-    if not (diff["added"] or diff["resolved"] or diff["changed"]):
+    if not any(diff.values()):
         lines.append("- 与上次评估无变化")
         return "\n".join(lines)
     if diff["added"]:
@@ -45,8 +57,35 @@ def _diff_section(diff: dict) -> str:
         lines += [f"- [{f['domain']}] {f['title']}：{f['severity']}｜违法情形：{f['obligations']}" for f in diff["changed"]]
     if diff["resolved"]:
         lines.append("**解除**：")
-        lines += [f"- [{f['domain']}] {f['title']}" for f in diff["resolved"]]
+        for item in diff["resolved"]:
+            lines.append(f"- [{item['domain']}] {item['title']}")
+            for evidence in item.get("evidence", []):
+                lines.append(f"  - {evidence['source']} · {evidence['locator']}：{evidence['text']}")
+    if diff.get("unreviewed"):
+        lines.append("**未复查**：")
+        lines += [f"- [{f['domain']}] {f['title']}" for f in diff["unreviewed"]]
     return "\n".join(lines)
+
+
+def _latest_report(session, company: str) -> Report | None:
+    return session.scalars(
+        select(Report).where(Report.company_name == company).order_by(Report.created_at.desc()).limit(1)
+    ).first()
+
+
+def _read_findings(session, report_id: str) -> list[dict]:
+    rows = session.scalars(select(FindingRow).where(FindingRow.report_id == report_id))
+    return [json.loads(row.finding_json) for row in rows]
+
+
+def _comparison_findings(session, report: Report) -> list[dict]:
+    return _read_findings(session, report.report_id) + json.loads(report.summary_json).get("unreviewedFindings", [])
+
+
+def latest_findings(company: str) -> tuple[str | None, list[dict]]:
+    with SessionLocal() as session:
+        report = _latest_report(session, company)
+        return (report.report_id, _comparison_findings(session, report)) if report else (None, [])
 
 
 def save_report(result: dict) -> dict:
@@ -54,20 +93,18 @@ def save_report(result: dict) -> dict:
     返回供接口响应的 {report_id, summary, diff, report_md, findings, followups}。"""
     report_id = f"R-{datetime.utcnow().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     company = result["profile"].get("companyName") or result["company_name"]
+    resolved_findings = result.get("resolved_findings")
 
     with SessionLocal() as session:
-        previous = session.execute(
-            select(Report).where(Report.company_name == company).order_by(Report.created_at.desc())
-        ).scalars().first()
+        base_id = result.get("base_report_id")
+        previous = session.get(Report, base_id) if base_id else None
+        if "base_report_id" not in result:
+            previous = _latest_report(session, company)
+        old_findings = _comparison_findings(session, previous) if previous else []
 
-        old_findings: list[dict] = []
-        if previous:
-            rows = session.execute(select(FindingRow).where(FindingRow.report_id == previous.report_id)).scalars().all()
-            old_findings = [json.loads(r.finding_json) for r in rows]
-
-        diff = compute_diff(result["findings"], old_findings)
+        diff = compute_diff(result["findings"], old_findings, resolved_findings)
         report_md = result["report_md"]
-        if previous and (diff["added"] or diff["resolved"] or diff["changed"]):
+        if previous and any(diff.values()):
             report_md += "\n" + _diff_section(diff)
 
         summary = {
@@ -85,6 +122,13 @@ def save_report(result: dict) -> dict:
             "followups": result.get("followups", []),
             "degradation": result.get("degradation", []),
         }
+        if "coverage" in result:
+            unreviewed_keys = {_finding_key(f) for f in diff.get("unreviewed", [])}
+            summary.update(architecture="multi-agent", coverage=result["coverage"],
+                           resolvedFindings=resolved_findings or [],
+                           unreviewedFindings=[{key: f.get(key, "") for key in
+                                                ("id", "domain", "title", "statement", "severity")}
+                                               for f in old_findings if _finding_key(f) in unreviewed_keys])
         session.add(Report(report_id=report_id, company_name=company,
                            life_stage=result["profile"].get("lifeStage", ""), llm_mode=result["llm_mode"],
                            summary_json=json.dumps(summary, ensure_ascii=False),
@@ -101,12 +145,17 @@ def save_report(result: dict) -> dict:
 
 
 def list_reports() -> list[dict]:
-    heavy = ("obligationResults", "followups", "degradation")
+    heavy = ("obligationResults", "followups", "degradation", "resolvedFindings", "unreviewedFindings")
     with SessionLocal() as session:
         rows = session.execute(select(Report).order_by(Report.created_at.desc())).scalars().all()
-        return [{k: v for k, v in {**json.loads(r.summary_json), "report_id": r.report_id,
-                 "created_at": r.created_at.isoformat()}.items() if k not in heavy}
-                for r in rows]
+        summaries = []
+        for row in rows:
+            summary = {k: v for k, v in json.loads(row.summary_json).items() if k not in heavy}
+            if "coverage" in summary:
+                summary["coverage"] = [{"domain": item["domain"], "status": item["status"]}
+                                       for item in summary["coverage"]]
+            summaries.append({**summary, "report_id": row.report_id, "created_at": row.created_at.isoformat()})
+        return summaries
 
 
 def get_report(report_id: str) -> dict | None:
@@ -114,8 +163,7 @@ def get_report(report_id: str) -> dict | None:
         report = session.get(Report, report_id)
         if not report:
             return None
-        findings = [json.loads(r.finding_json) for r in
-                    session.execute(select(FindingRow).where(FindingRow.report_id == report_id)).scalars().all()]
+        findings = _read_findings(session, report_id)
         diff_row = session.get(LedgerDiffRow, report_id)
         return {
             "report_id": report_id,

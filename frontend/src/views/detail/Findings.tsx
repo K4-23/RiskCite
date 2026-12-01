@@ -1,22 +1,13 @@
 // 发现清单：严重度与领域筛选，左侧列表右侧详情
 import { useMemo, useState } from "react";
-import { CHANNELS, GRADE_TEXT, SEVERITY_TEXT, VERDICT_TEXT } from "../../lib/constants";
-import { findingEvidence, severityColor, sortFindings } from "../../lib/model";
-import type { Evidence, Finding, ReportDetail } from "../../lib/types";
-
-function domainName(id: string) {
-  return CHANNELS.find((c) => c.id === id)?.name || id;
-}
-
-function EvidenceBadge({ e }: { e: Evidence }) {
-  if (e.gap_check) return <span className="grade-badge grade-L3">材料核对 · 未见相关描述</span>;
-  return <span className={"grade-badge grade-" + e.grade}>{GRADE_TEXT[e.grade]}</span>;
-}
+import { riskDomainName, SEVERITY_TEXT, VERDICT_TEXT } from "../../lib/constants";
+import { emptyFindingLabel, severityColor, sortFindings } from "../../lib/model";
+import type { Finding, ObligationResult, ReportDetail } from "../../lib/types";
+import EvidenceRow from "./EvidenceRow";
 
 function FindingDetail({ f, report }: { f: Finding; report: ReportDetail }) {
-  const evidence = findingEvidence(f);
-  const obIndex: Record<string, any> = {};
-  (report.obligationResults || []).forEach((r) => { obIndex[r.id] = r; });
+  const evidence = f.evidence || [];
+  const obIndex = new Map<string, ObligationResult>((report.obligationResults || []).map((item) => [item.id, item]));
 
   return (
     <div className="card finding-detail">
@@ -25,27 +16,16 @@ function FindingDetail({ f, report }: { f: Finding; report: ReportDetail }) {
         <span className={"badge " + severityColor(f.severity)}>{SEVERITY_TEXT[f.severity]}</span>
       </div>
       <p className="finding-statement">{f.statement || ""}</p>
-      <p className="finding-meta-line">领域：{domainName(f.domain)} ｜ 严重度依据：{f.severity_reason || ""}{f.fallback ? " ｜ 规则兜底产出" : ""}</p>
+      <p className="finding-meta-line">领域：{riskDomainName(f.domain)} ｜ 严重度依据：{f.severity_reason || ""}{f.fallback ? " ｜ 规则兜底产出" : ""}</p>
 
       <div className="card-title-row sub"><h4>证据链</h4>{evidence.length >= 2 ? <span className="card-hint">{evidence.length} 条</span> : null}</div>
-      {evidence.length ? evidence.map((e, idx) => (
-        <div className="evidence-row" key={idx}>
-          <div className="evidence-head">
-            <EvidenceBadge e={e} />
-            {e.source && !e.gap_check ? (
-              <span className="evidence-source">来源：{e.source}{e.article ? " · " + e.article : ""}</span>
-            ) : null}
-            {e.demoted ? <span className="tag warn">自报 L1 已降级</span> : null}
-          </div>
-          <div className="evidence-text">{e.text}</div>
-        </div>
-      )) : <p className="empty-sub">无证据引用</p>}
+      {evidence.length ? evidence.map((item, index) => <EvidenceRow key={item.id || index} evidence={item} />) : <p className="empty-sub">无证据引用</p>}
 
       {(f.obligations || []).length ? (
         <>
           <div className="card-title-row sub"><h4>违法情形核查</h4></div>
           {f.obligations!.map((id) => {
-            const r = obIndex[id];
+            const r = obIndex.get(id);
             if (!r) return <div className="evidence-row" key={id}><span className="tag danger">{id}</span></div>;
             const vLabel = r.verdict === "violation" ? "确认违法" : r.verdict === "suspect" ? "疑似" : "未发现";
             return (
@@ -106,7 +86,7 @@ export default function Findings({ report }: { report: ReportDetail }) {
   ];
   const domainOptions: [string, string][] = [
     ["all", `全部领域（${all.length}）`],
-    ...domains.map((d): [string, string] => [d, `${domainName(d)}（${domainCounts[d]}）`]),
+    ...domains.map((d): [string, string] => [d, `${riskDomainName(d)}（${domainCounts[d]}）`]),
   ];
 
   return (
@@ -130,9 +110,9 @@ export default function Findings({ report }: { report: ReportDetail }) {
                 <span className={"light-dot " + severityColor(f.severity)}></span>
                 <span className="risk-item-title" title={f.title}>{f.title}</span>
               </div>
-              <div className="risk-item-meta">{domainName(f.domain)} · {SEVERITY_TEXT[f.severity]}{f.obligation_verdict === "violation" ? " · 确认违法" : f.obligation_verdict === "suspect" ? " · 疑似情形" : ""}</div>
+              <div className="risk-item-meta">{riskDomainName(f.domain)} · {SEVERITY_TEXT[f.severity]}{f.obligation_verdict === "violation" ? " · 确认违法" : f.obligation_verdict === "suspect" ? " · 疑似情形" : ""}</div>
             </button>
-          )) : <div className="empty-state compact"><p>当前筛选下没有发现</p></div>}
+          )) : <div className="empty-state compact"><p>{all.length ? "当前筛选下没有发现" : emptyFindingLabel(report)}</p></div>}
         </div>
       </div>
       <div className="risks-detail-col">

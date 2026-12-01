@@ -63,4 +63,13 @@ def fail_job(job_id: str, error: str) -> None:
 
 
 def get_job(job_id: str) -> dict | None:
-    return JOBS.get(job_id)
+    job = JOBS.get(job_id)
+    if job is not None:
+        return job
+    with SessionLocal() as session:
+        row = session.get(JobRow, job_id)
+        if row is None:
+            return None
+        return {"job_id": row.job_id, "status": row.status, "stage": row.stage,
+                "progress": row.progress, "error": row.error, "report_id": row.report_id,
+                "created_at": row.created_at.isoformat()}

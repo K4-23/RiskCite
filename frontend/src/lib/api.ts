@@ -5,7 +5,9 @@ export async function api(path: string, options: RequestInit = {}): Promise<any>
   const response = await fetch(path, options);
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(payload.detail || payload.error || `请求失败：${response.status}`);
+    throw Object.assign(new Error(payload.detail || payload.error || `请求失败：${response.status}`), {
+      status: response.status,
+    });
   }
   return payload;
 }

@@ -31,7 +31,7 @@ class FindingRow(Base):
 
 
 class JobRow(Base):
-    """异步评估任务的进度落库（内存 JOBS 的持久化镜像，仅查询服务重启前的记录）。"""
+    """异步评估任务的阶段和状态，供重启后查询。"""
     __tablename__ = "jobs"
     job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     status: Mapped[str] = mapped_column(String(16), default="running")

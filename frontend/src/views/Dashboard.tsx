@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { formatDate } from "../lib/format";
 import { SEVERITY_TEXT, SEVERITY_COLOR } from "../lib/constants";
-import { topSeverity } from "../lib/model";
+import { emptyFindingLabel, topSeverity } from "../lib/model";
 import type { ReportSummary } from "../lib/types";
 
 const FILTERS = [
@@ -97,9 +97,9 @@ export default function Dashboard({
                 <div className="record-meta">{formatDate(report.created_at)}</div>
               </div>
               <div className="record-metrics">
-                <span className={"record-light light-" + SEVERITY_COLOR[sev]}>{SEVERITY_TEXT[sev]}</span>
+                <span className={"record-light" + (sev ? " light-" + SEVERITY_COLOR[sev] : "")}>{sev ? SEVERITY_TEXT[sev] : emptyFindingLabel(report)}</span>
                 <span className="record-count">{counts.high || 0} 高 · {counts.medium || 0} 中 · {counts.low || 0} 低</span>
-                <span className="record-count">确认违法 {report.obligationViolations || 0} 项</span>
+                {!report.coverage ? <span className="record-count">确认违法 {report.obligationViolations || 0} 项</span> : null}
               </div>
               <button className="record-del" onClick={(e) => { e.stopPropagation(); handleDelete(report.report_id); }}>删除</button>
             </div>
